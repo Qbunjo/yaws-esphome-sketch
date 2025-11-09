@@ -1,8 +1,27 @@
 esphome:
   name: weatherstation
   friendly_name: WeatherStation
-  # turn on mosfet on startup to run sensors
+  on_boot:
+  
+  
+   - priority: -100
+     then:
+       - lambda: |-
+           // Read the current state of pluvio
+           bool current = gpio_get_level(GPIO_NUM_25);
+           if (current != id(rain_pin_state)) {
+             id(rain_count) += 1; // count the change during sleep
+           }
+           id(rain_pin_state) = current;
 
+           if (id(first_boot)) {
+           ESP_LOGI("main", "First run, run_duration = 30s...");
+           id(first_boot) = false;
+           id(main_sleep).set_run_duration(30000);
+           } else {
+           ESP_LOGI("main", "Wake after deep sleep, run_duration = 5s...");
+           id(main_sleep).set_run_duration(5000);
+           }
 
 esp32:
   board: esp32dev
@@ -13,6 +32,7 @@ esp32:
 
 # Enable logging
 logger:
+  level: DEBUG
 
 # Enable Home Assistant API
 api:
@@ -24,8 +44,14 @@ ota:
     
 
 wifi:
+  
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  output_power: 8.5dB
+ 
+    
+  
+
 
   # Enable fallback hotspot (captive portal) in case wifi connection fails
   ap:
@@ -35,6 +61,11 @@ wifi:
 captive_portal:
 
 globals:
+  - id: first_boot
+    type: bool
+    restore_value: yes
+    initial_value: 'true'
+
   - id: pulse_count
     type: uint32_t
     restore_value: yes
@@ -55,13 +86,18 @@ globals:
     restore_value: yes
     initial_value: '0.0'
 
+  - id: rain_pin_state
+    type: bool
+    restore_value: yes
+    initial_value: "false"
+
 i2c:
   #  sda: GPIO21
   #  scl: GPIO22
   scan: true
   id: i2c_bus
-  #frequency: 50kHz
-  #timeout: 1ms
+  frequency: 50kHz
+  timeout: 1ms
 
 
 
@@ -106,7 +142,7 @@ binary_sensor:
       mode:
         input: true
         pullup: true
-    name: "Pluviometer - impulses"
+    name: "Pluvio - impulse"
     id: rain_pulse
     filters:
       - delayed_on_off: 50ms   # simple debounce
@@ -147,10 +183,10 @@ sensor:
     filters: 
       - median
       - lambda: |-
-          // Height over the sealevel
-          const float altitude = 100.0;  // [m] ie. 200 m o.sl.
+          // Height in meters over sealevel (add your own)
+          const float altitude = 102.0;  // [m] ie. 200 m osl.
 
-          // Barometrical equation:
+          // Barometric equation:
           // P0 = P / pow(1 - (altitude / 44330.0), 5.255)
           float sea_level = x / pow(1.0 - (altitude / 44330.0), 5.255);
 
@@ -192,8 +228,10 @@ sensor:
     return log(id(gas_resistance).state) + 0.04 *  id(humidity).state;
   state_class: "measurement"
 
+
+
 - platform: template
-  name: "Pluviometer (impulses)"
+  name: "Pluvio (impulses)"
   id: rain_impulses
   unit_of_measurement: "imp"
   accuracy_decimals: 0
@@ -217,7 +255,7 @@ sensor:
   lambda: |-
     float current = id(rain_mm).state;
     float diff = current - id(rain_count);
-    id(rain_last_hour) += diff;  // add increase
+    id(rain_last_hour) += diff;  // add growth
     id(rain_count) = current;
     static unsigned long last_reset = millis();
     float result = id(rain_last_hour);
@@ -249,10 +287,10 @@ sensor:
   accuracy_decimals: 2
   update_interval: 0.5s
   lambda: |-
-    const float pulses_per_rev = 1.0; // 1 impulse per rotation
+    const float pulses_per_rev = 1.0; // 1 impuls na obrót
     float delta = id(pulse_count) - (id(pulse_count_last) ? id(pulse_count_last) : 0);
     id(pulse_count_last) = id(pulse_count);
-    return delta * 60.0 / 0.5; // RPM with delta window 0.5s
+    return delta * 60.0 / 0.5; // RPM z delta w oknie 0.5s
 
 - platform: template
   name: "RPM (EMA)"
@@ -263,7 +301,7 @@ sensor:
   lambda: |-
     static float filtered = 0.0;
     static bool first = true;
-    const float alpha = 0.3; // declare here
+    const float alpha = 0.3; // we declare here
     float raw = id(rpm_raw).state;
     if (first) {
       filtered = raw;
@@ -273,7 +311,7 @@ sensor:
     return filtered;
 
 
-# --- wind speed ---
+# --- Wind Speed ---
 - platform: template
   name: "Wind Speed (m/s)"
   id: wind_speed_ms
@@ -310,7 +348,7 @@ sensor:
     unsigned long now = millis();
     float current = id(wind_speed_ms).state;
 
-    // nan secure
+    // protection against NaN and initrial state
     if (isnan(current) || current < 0.0) current = 0.0;
 
     if (current > max_value) max_value = current;
@@ -359,3 +397,10 @@ text_sensor: # BME sensor output, I left them all for checking.
 button:
 - platform: restart
   name: "WeatherStation Restart"
+
+# --- Deep sleep ---
+deep_sleep:
+  id: main_sleep
+  sleep_duration: 30s  # wake every 25s
+ 
+    
